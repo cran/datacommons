@@ -80,8 +80,11 @@ format_response <- function(data, return_type) {
           facet_id <- facet$facetId
           observations <- facet$observations
 
-          if (!is.null(facets_info[[facet_id]]$importName)) {
-            facet_name <- facets_info[[facet_id]]$importName[[1]]
+          facet_info <- facets_info[[facet_id]]
+          if (!is.null(facet_info$importName)) {
+            facet_name <- facet_info$importName[[1]]
+          } else if (!is.null(facet_info$provenanceId)) {
+            facet_name <- sub("^dc/base/", "", facet_info$provenanceId[[1]])
           } else {
             facet_name <- NA
           }
@@ -99,6 +102,21 @@ format_response <- function(data, return_type) {
           }
         }
       }
+    }
+
+    if (length(rows) == 0) {
+      cli::cli_warn("No observations found for the given query.")
+      return(data.frame(
+        entity_dcid = character(),
+        entity_name = character(),
+        variable_dcid = character(),
+        variable_name = character(),
+        date = character(),
+        value = numeric(),
+        facet_id = character(),
+        facet_name = character(),
+        stringsAsFactors = FALSE
+      ))
     }
 
     df <- as.data.frame(do.call(
@@ -185,6 +203,10 @@ construct_request <- function(
   filter_facet_ids = NULL,
   query = NULL
 ) {
+  if (is.null(key) || key == "") {
+    key <- NULL
+  }
+
   query_params <- list(
     key = key,
     nodes = nodes,
@@ -212,12 +234,18 @@ construct_request <- function(
         )
       )
   } else if (request_type == "post") {
-    request(base_url) |>
+    req <- request(base_url) |>
       req_url_path_append(path) |>
-      req_method("POST") |>
-      req_headers(
-        "X-API-Key" = key
-      ) |>
+      req_method("POST")
+
+    if (!is.null(key)) {
+      req <- req |>
+        req_headers(
+          "X-API-Key" = key
+        )
+    }
+
+    req |>
       req_body_json(list(query = query)) |>
       req_user_agent(
         paste(

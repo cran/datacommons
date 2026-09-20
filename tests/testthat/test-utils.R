@@ -238,6 +238,44 @@ test_that("format_response() sets facet_name = NA when importName is NULL", {
   )
 })
 
+test_that("format_response() returns an empty data frame for no observations", {
+  raw <- list(
+    byVariable = list(
+      "Count_Person" = list(
+        byEntity = list(
+          "country/USA" = setNames(list(), character())
+        )
+      )
+    )
+  )
+
+  testthat::with_mocked_bindings(
+    resps_data = function(data, f) raw,
+    dc_get_property_values = function(...) stop("should not be reached"),
+    {
+      expect_warning(
+        df <- format_response(data = "ignored", return_type = "data.frame"),
+        "No observations"
+      )
+      expect_s3_class(df, "data.frame")
+      expect_equal(nrow(df), 0)
+      expect_named(
+        df,
+        c(
+          "entity_dcid",
+          "entity_name",
+          "variable_dcid",
+          "variable_name",
+          "date",
+          "value",
+          "facet_id",
+          "facet_name"
+        )
+      )
+    }
+  )
+})
+
 test_that("construct_request builds GET requests", {
   req <- construct_request(
     request_type = "get",
@@ -291,6 +329,41 @@ test_that("construct_request builds POST requests", {
   )
 })
 
+test_that("construct_request omits key when NULL or empty", {
+  req_null <- construct_request(
+    request_type = "get",
+    base_url = "https://example.org/core/api/v2/",
+    path = "node/property-values",
+    key = NULL,
+    nodes = "a"
+  )
+  out_null <- paste(capture.output(req_null), collapse = "\n")
+  expect_no_match(out_null, "key=")
+
+  req_empty <- construct_request(
+    request_type = "get",
+    base_url = "https://example.org/core/api/v2/",
+    path = "node/property-values",
+    key = "",
+    nodes = "a"
+  )
+  out_empty <- paste(capture.output(req_empty), collapse = "\n")
+  expect_no_match(out_empty, "key=")
+
+  req_post <- construct_request(
+    request_type = "post",
+    base_url = "https://example.org/core/api/v2/",
+    path = "search",
+    key = "",
+    query = "hello"
+  )
+  out_post <- paste(
+    capture.output(httr2::req_dry_run(req_post)),
+    collapse = "\n"
+  )
+  expect_no_match(out_post, "(?i)x-api-key", perl = TRUE)
+})
+
 test_that("construct_request errors on invalid request_type", {
   expect_error(
     construct_request(
@@ -341,4 +414,67 @@ test_that("handle_successes returns only successful responses", {
 test_that("%||% returns lhs when not NULL, else rhs", {
   expect_equal(`%||%`(1, 2), 1)
   expect_equal(`%||%`(NULL, 2), 2)
+})
+
+test_that("format_response() derives facet_name from provenanceId", {
+  raw <- list(
+    byVariable = list(
+      "Count_Person" = list(
+        byEntity = list(
+          "geoId/06" = list(
+            orderedFacets = list(
+              list(
+                facetId = "f_prov",
+                observations = list(
+                  list(date = "2022", value = 10)
+                )
+              )
+            )
+          )
+        )
+      )
+    ),
+    facets = list(
+      f_prov = list(provenanceId = "dc/base/USCensusPEP_Annual_Population")
+    )
+  )
+
+  ent_json <- jsonlite::toJSON(
+    list(
+      data = list(
+        "geoId/06" = list(
+          arcs = list(name = list(nodes = list(list(value = "California"))))
+        )
+      )
+    ),
+    auto_unbox = TRUE
+  )
+
+  var_json <- jsonlite::toJSON(
+    list(
+      data = list(
+        "Count_Person" = list(
+          arcs = list(name = list(nodes = list(list(value = "Population"))))
+        )
+      )
+    ),
+    auto_unbox = TRUE
+  )
+
+  testthat::with_mocked_bindings(
+    resps_data = function(data, f) raw,
+    dc_get_property_values = function(ids, properties, return_type) {
+      if (identical(properties, "name") && any(grepl("^geoId/", ids))) {
+        return(ent_json)
+      }
+      if (identical(properties, "name")) {
+        return(var_json)
+      }
+      stop("unexpected call")
+    },
+    {
+      df <- format_response(data = "ignored", return_type = "data.frame")
+      expect_equal(df$facet_name, "USCensusPEP_Annual_Population")
+    }
+  )
 })
